@@ -1,0 +1,29 @@
+[package]
+name = "cairn"
+version = "0.6.2"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT"
+description = "An embedded log-structured key/value store with a rolling time-window aggregator."
+readme = "README.md"
+repository = "https://github.com/Alpin-Personal/cairn"
+keywords = ["storage", "lsm", "wal", "key-value", "embedded"]
+categories = ["database-implementations", "data-structures"]
+
+[lib]
+name = "cairn"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cairn"
+path = "src/bin/cairn.rs"
+
+[profile.release]
+opt-level = 3
+debug = true
+overflow-checks = false
+
+[profile.dev]
+# The recovery and compaction stress tests replay wide logs; a little
+# optimization keeps the debug test run bearable without a release build.
+opt-level = 1
