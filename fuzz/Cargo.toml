@@ -1,0 +1,53 @@
+[package]
+name = "cairn-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.cairn]
+path = ".."
+
+# Keep debug info in the fuzz binaries so a crash points at a real line.
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "record_fuzzer"
+path = "fuzz_targets/record_fuzzer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal_fuzzer"
+path = "fuzz_targets/wal_fuzzer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store_fuzzer"
+path = "fuzz_targets/store_fuzzer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "window_fuzzer"
+path = "fuzz_targets/window_fuzzer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_fuzzer"
+path = "fuzz_targets/scan_fuzzer.rs"
+test = false
+doc = false
+bench = false
