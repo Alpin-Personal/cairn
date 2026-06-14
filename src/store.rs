@@ -290,21 +290,24 @@ impl Store {
                 None => continue,
             };
             let seg_load = seg.clone();
-            // Locate the entry through the cache.
-            let positioned: Option<(usize, Vec<u8>)> = {
+            // Locate the entry through the cache and capture a view of its value.
+            let positioned: Option<(usize, *const u8, u32, Vec<u8>)> = {
                 let block =
                     self.cache.get(seg.id(), handle.offset, move || seg_load.read_block(handle))?;
                 let mut it = BlockIter::new(block);
                 it.seek(&seek)?;
                 if it.valid() && user_key_of(it.key()) == key {
-                    Some((it.index(), it.key().to_vec()))
+                    let (voff, vlen) = it.value_span();
+                    let ptr = unsafe { block.base_ptr().add(voff) };
+                    Some((it.index(), ptr, vlen as u32, it.key().to_vec()))
                 } else {
                     None
                 }
             };
-            if let Some((idx, ikey)) = positioned {
+            if let Some((idx, ptr, len, ikey)) = positioned {
                 let cache_ptr: *mut BlockCache = &mut self.cache;
-                self.cursor = Some(Cursor::new(seg.clone(), seg.id(), handle, idx, ikey, cache_ptr));
+                self.cursor =
+                    Some(Cursor::new(seg.clone(), seg.id(), handle, idx, ikey, ptr, len, cache_ptr));
                 return Ok(true);
             }
         }
