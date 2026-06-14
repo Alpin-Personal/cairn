@@ -113,7 +113,7 @@ impl WindowRing {
         let drop = stride.min(self.fill);
         self.tail = (self.tail + drop) % self.cap;
         self.fill -= drop;
-        self.head = (self.tail + self.fill) % self.cap;
+        self.head = self.tail + self.fill;
     }
 
     /// The live samples, oldest first. Reads are ordinary bounds-checked indexing.
