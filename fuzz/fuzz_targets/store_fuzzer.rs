@@ -2,7 +2,7 @@
 //! Drive the store with an operation stream.
 //!
 //! The input is decoded into a sequence of store operations — put, get, delete,
-//! flush, and the positioned-cursor pair (open, read). Each length prefix is
+//! flush, and the positioned-cursor group (open, read, look-ahead read). Each length prefix is
 //! clamped to what is left in the input and bounded in size, so no operation can
 //! be coaxed into an unbounded allocation. The store is opened with small blocks
 //! and a tight block cache so a handful of keys spread across several on-disk
@@ -36,7 +36,7 @@ fuzz_target!(|data: &[u8]| {
 
     let mut i = 0;
     while i < data.len() {
-        let tag = data[i] % 7;
+        let tag = data[i] % 8;
         i += 1;
         match tag {
             0 | 1 => {
@@ -63,8 +63,11 @@ fuzz_target!(|data: &[u8]| {
                 i = ni;
                 let _ = store.open_cursor(&key);
             }
-            _ => {
+            6 => {
                 let _ = std::hint::black_box(store.cursor_value());
+            }
+            _ => {
+                let _ = std::hint::black_box(store.cursor_peek_value());
             }
         }
     }

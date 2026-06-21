@@ -333,6 +333,16 @@ impl Store {
         self.cursor.as_ref().filter(|c| c.valid()).map(|c| c.key().to_vec())
     }
 
+    /// Read the look-ahead value one entry past the current cursor position,
+    /// serving a scan that wants to inspect the next value before committing to
+    /// stepping onto it.
+    pub fn cursor_peek_value(&self) -> Result<Option<Vec<u8>>> {
+        match &self.cursor {
+            Some(c) if c.valid() => Ok(Some(c.peek_value()?)),
+            _ => Ok(None),
+        }
+    }
+
     /// Step the cursor forward one entry.
     pub fn cursor_advance(&mut self) -> Result<()> {
         if let Some(c) = self.cursor.as_mut() {

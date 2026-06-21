@@ -41,6 +41,10 @@ pub struct Cursor {
     key: Vec<u8>,
     /// A cached view of the current value, refreshed whenever the cursor moves.
     view: RecordView,
+    /// A cached view of the *next* entry's value, prefetched whenever the cursor
+    /// moves so a look-ahead read is a pointer read rather than another walk
+    /// through the cache on the hot scan path.
+    ahead: RecordView,
     /// The block cache to re-resolve through. Raw so the cursor can live beside
     /// the cache inside the store without a self-referential borrow.
     cache: *mut BlockCache,
@@ -60,16 +64,20 @@ impl Cursor {
         view_len: u32,
         cache: *mut BlockCache,
     ) -> Cursor {
-        Cursor {
+        let mut cursor = Cursor {
             seg,
             seg_id,
             handle,
             entry_idx,
             key,
             view: RecordView { ptr: view_ptr, len: view_len },
+            ahead: RecordView::EMPTY,
             cache,
             valid: true,
-        }
+        };
+        // Warm the look-ahead view so a peek before the first advance is free.
+        cursor.prefetch();
+        cursor
     }
 
     pub fn valid(&self) -> bool {
@@ -96,6 +104,20 @@ impl Cursor {
         Ok(bytes.to_vec())
     }
 
+    /// The look-ahead value: the value of the entry one past the cursor. Served
+    /// from the view prefetched when the cursor last moved, so peeking ahead
+    /// before an `advance` costs no cache lookup. Empty when the cursor already
+    /// sits on the last entry of its block.
+    pub fn peek_value(&self) -> Result<Vec<u8>> {
+        if !self.valid {
+            return Ok(Vec::new());
+        }
+        // SAFETY: `ahead` points at the next entry's value bytes, resolved when
+        // the cursor last moved.
+        let bytes = unsafe { std::slice::from_raw_parts(self.ahead.ptr, self.ahead.len as usize) };
+        Ok(bytes.to_vec())
+    }
+
     /// Re-resolve the entry at `idx` through the live cache, returning its key and
     /// a fresh view of its value. Reloads the block if it has been evicted.
     fn resolve(&self, idx: usize) -> Result<(Vec<u8>, RecordView)> {
@@ -113,6 +135,16 @@ impl Cursor {
         Ok((entry.key, view))
     }
 
+    /// Pre-resolve the entry one past the cursor and cache a view of its value
+    /// for `peek_value`. Called whenever the cursor moves; leaves an empty view
+    /// when the cursor is on the block's last entry.
+    fn prefetch(&mut self) {
+        self.ahead = match self.resolve(self.entry_idx + 1) {
+            Ok((_, view)) => view,
+            Err(_) => RecordView::EMPTY,
+        };
+    }
+
     /// Step to the next entry in the block, re-resolving through the cache. When
     /// the cursor walks off the end of its block it becomes invalid.
     pub fn advance(&mut self) -> Result<()> {
@@ -125,10 +157,12 @@ impl Cursor {
                 self.entry_idx = next;
                 self.key = key;
                 self.view = view;
+                self.prefetch();
             }
             Err(_) => {
                 self.valid = false;
                 self.view = RecordView::EMPTY;
+                self.ahead = RecordView::EMPTY;
             }
         }
         Ok(())
@@ -152,9 +186,11 @@ impl Cursor {
                 len: vlen as u32,
             };
             self.valid = true;
+            self.prefetch();
         } else {
             self.valid = false;
             self.view = RecordView::EMPTY;
+            self.ahead = RecordView::EMPTY;
         }
         Ok(())
     }
