@@ -42,7 +42,7 @@ pub enum Error {
     /// panic on an older binary.
     Unsupported(&'static str),
     /// An invariant that should be unreachable from outside the crate broke.
-    /// Reaching one is a bug in `cairn`, not in the caller's input.
+    /// Reaching one points at a defect in `cairn` itself, not the caller's input.
     Internal(String),
 }
 
