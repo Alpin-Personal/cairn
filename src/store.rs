@@ -228,31 +228,68 @@ impl Store {
         Ok(())
     }
 
-    /// Run a compaction if the live segment count warrants it.
+    /// The contiguous run of newest segments whose key ranges overlap: starting
+    /// from the newest, keep taking the next-older segment while it still overlaps
+    /// the range accumulated so far, and stop at the first disjoint one. Taking a
+    /// contiguous newest-first run keeps the merged output — which holds the newest
+    /// version of every key it covers — ahead of every segment left behind it, so
+    /// the newest-first ordering the reader relies on is preserved.
+    fn overlapping_prefix(&self) -> Vec<Rc<Segment>> {
+        let segments = self.version.segments();
+        if segments.is_empty() {
+            return Vec::new();
+        }
+        let mut lo = segments[0].smallest_user().to_vec();
+        let mut hi = segments[0].largest_user().to_vec();
+        let mut run = vec![segments[0].clone()];
+        for seg in &segments[1..] {
+            if !seg.overlaps_user(&lo, &hi) {
+                break;
+            }
+            if seg.smallest_user() < lo.as_slice() {
+                lo = seg.smallest_user().to_vec();
+            }
+            if seg.largest_user() > hi.as_slice() {
+                hi = seg.largest_user().to_vec();
+            }
+            run.push(seg.clone());
+        }
+        run
+    }
+
+    /// Run a compaction once the newest run of overlapping segments has grown
+    /// large enough that collapsing the read fan-out over that key range pays off.
     fn maybe_compact(&mut self) -> Result<()> {
-        if compact::pick(self.version.segments(), self.opts.compaction_trigger).is_some() {
+        if self.overlapping_prefix().len() >= self.opts.compaction_trigger {
             self.compact()?;
         }
         Ok(())
     }
 
-    /// Merge the live segments into one.
+    /// Merge the newest run of overlapping segments into a single segment. Only
+    /// segments that actually share that key range are folded in; disjoint ranges
+    /// are left alone, so a compaction rewrites just the keyspace that has piled
+    /// up versions.
     pub fn compact(&mut self) -> Result<()> {
-        let inputs: Vec<Rc<Segment>> = self.version.segments().to_vec();
+        let inputs = self.overlapping_prefix();
         if inputs.len() < 2 {
             return Ok(());
         }
+        // If this run is the entire live set there is nothing older left anywhere,
+        // so dead tombstones can be reclaimed; a partial run must keep them.
+        let is_bottom = inputs.len() == self.version.segment_count();
         let id = self.next_segment_id;
         self.next_segment_id += 1;
-        let result = compact::compact(&inputs, id, self.opts.block_size)?;
+        let result = compact::compact(&inputs, id, self.opts.block_size, is_bottom)?;
         let out = Rc::new(result.output);
         self.stats.compactions += 1;
         self.stats.segments_created += 1;
         self.stats.bytes_written += out.size_bytes() as u64;
-        // A compaction produces a new segment set; a positioned cursor may have
-        // pinned a segment that is going away, so drop it rather than read a stale
-        // position after the live set moves.
-        self.cursor = None;
+        // The merged-away segments will never be read again, so drop their decoded
+        // blocks from the cache and reclaim the space. A positioned cursor holds
+        // its own segment alive through its `Rc`, so it stays valid across the
+        // merge and does not need to be reopened.
+        self.cache.invalidate_segments(&result.replaced);
         let edits = vec![crate::manifest::Edit::AddSegment(crate::manifest::SegmentMeta {
             id,
             size: out.size_bytes() as u64,
@@ -305,6 +342,9 @@ impl Store {
                 }
             };
             if let Some((idx, ptr, len, ikey)) = positioned {
+                // Keep the block this cursor is parked on resident so stepping it
+                // is a pointer bump rather than a re-decode.
+                self.cache.pin(seg.id(), handle.offset);
                 let cache_ptr: *mut BlockCache = &mut self.cache;
                 self.cursor =
                     Some(Cursor::new(seg.clone(), seg.id(), handle, idx, ikey, ptr, len, cache_ptr));
@@ -312,6 +352,7 @@ impl Store {
             }
         }
         self.cursor = None;
+        self.cache.unpin();
         Ok(false)
     }
 
@@ -423,21 +464,42 @@ mod tests {
     }
 
     #[test]
-    fn compaction_merges_segments() {
+    fn compaction_merges_overlapping_segments() {
         let mut s = Store::open(
             Options::small()
                 .with_memtable_budget(1 << 20)
                 .with_block_size(64)
                 .with_compaction_trigger(3),
         );
+        // Each round rewrites the SAME key range, so the segments overlap and a
+        // compaction folds them together, keeping only the newest value per key.
         for round in 0..3 {
             for i in 0..5 {
-                s.put(format!("k{round}{i}"), "v").unwrap();
+                s.put(format!("k{i}"), format!("v{round}")).unwrap();
             }
             s.flush().unwrap();
         }
         assert!(s.segment_count() <= 1);
-        assert_eq!(s.get(b"k00").unwrap(), Some(b"v".to_vec()));
-        assert_eq!(s.get(b"k24").unwrap(), Some(b"v".to_vec()));
+        assert_eq!(s.get(b"k0").unwrap(), Some(b"v2".to_vec()));
+        assert_eq!(s.get(b"k4").unwrap(), Some(b"v2".to_vec()));
+    }
+
+    #[test]
+    fn disjoint_segments_are_left_uncompacted() {
+        let mut s = Store::open(
+            Options::small()
+                .with_memtable_budget(1 << 20)
+                .with_block_size(64)
+                .with_compaction_trigger(2),
+        );
+        // Non-overlapping key ranges: nothing to collapse, so each flush keeps
+        // its own segment.
+        for round in 0..3 {
+            s.put(format!("r{round}key"), "v").unwrap();
+            s.flush().unwrap();
+        }
+        assert_eq!(s.segment_count(), 3);
+        assert_eq!(s.get(b"r0key").unwrap(), Some(b"v".to_vec()));
+        assert_eq!(s.get(b"r2key").unwrap(), Some(b"v".to_vec()));
     }
 }

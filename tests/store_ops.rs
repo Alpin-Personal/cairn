@@ -138,9 +138,9 @@ fn scan_all_and_reversed_limit() {
     assert_eq!(user_keys(&tail), vec![b"e".to_vec(), b"d".to_vec()]);
 }
 
-/// Flushing three times reaches the compaction trigger, which folds the live
-/// segments back into one. The read path must be untouched by the fold: every
-/// value written across the three rounds stays readable afterward.
+/// Flushing three overlapping rounds reaches the compaction trigger, which folds
+/// the live segments back into one. The read path must be untouched by the fold:
+/// the newest value of every key stays readable afterward.
 #[test]
 fn compaction_collapses_segment_count() {
     let mut s = Store::open(
@@ -149,19 +149,20 @@ fn compaction_collapses_segment_count() {
             .with_block_size(64)
             .with_compaction_trigger(3),
     );
+    // The three rounds cover the same keys, so the segments overlap and fold.
     for round in 0..3 {
         for i in 0..5 {
-            s.put(format!("r{round}k{i}"), format!("v{round}{i}")).unwrap();
+            s.put(format!("k{i}"), format!("v{round}{i}")).unwrap();
         }
         s.flush().unwrap();
     }
 
-    // Three flushes hit the trigger, so the live set collapses to a single
-    // segment rather than lingering at three.
+    // Three overlapping flushes hit the trigger, so the live set collapses to a
+    // single segment rather than lingering at three.
     assert!(s.segment_count() <= 1);
-    assert_eq!(s.get(b"r0k0").unwrap(), Some(b"v00".to_vec()));
-    assert_eq!(s.get(b"r1k3").unwrap(), Some(b"v13".to_vec()));
-    assert_eq!(s.get(b"r2k4").unwrap(), Some(b"v24".to_vec()));
+    assert_eq!(s.get(b"k0").unwrap(), Some(b"v20".to_vec()));
+    assert_eq!(s.get(b"k3").unwrap(), Some(b"v23".to_vec()));
+    assert_eq!(s.get(b"k4").unwrap(), Some(b"v24".to_vec()));
 }
 
 /// A bare `merge` with no prior write records the operand as the key's current

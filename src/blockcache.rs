@@ -32,12 +32,43 @@ pub struct BlockCache {
     hits: u64,
     misses: u64,
     evictions: u64,
+    /// The block a positioned cursor is currently parked on, kept resident so
+    /// stepping it stays a pointer bump instead of a fresh decode. Held out of
+    /// the LRU victim choice while it is set.
+    pinned: Option<(u64, u64)>,
 }
 
 impl BlockCache {
     /// A cache holding at most `cap` decoded blocks (at least one).
     pub fn new(cap: usize) -> BlockCache {
-        BlockCache { slots: Vec::new(), cap: cap.max(1), clock: 0, hits: 0, misses: 0, evictions: 0 }
+        BlockCache {
+            slots: Vec::new(),
+            cap: cap.max(1),
+            clock: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+            pinned: None,
+        }
+    }
+
+    /// Keep the block at `(seg_id, off)` resident: it is the one a live cursor is
+    /// parked on, so it should not be evicted out from under the cursor's hot
+    /// stepping path.
+    pub fn pin(&mut self, seg_id: u64, off: u64) {
+        self.pinned = Some((seg_id, off));
+    }
+
+    /// Release the pin (the cursor moved off this block or closed).
+    pub fn unpin(&mut self) {
+        self.pinned = None;
+    }
+
+    /// Drop every cached block belonging to any of `seg_ids`. Compaction calls
+    /// this for the segments it has merged away: those segments will never be
+    /// read again, so their decoded blocks are dead weight and are reclaimed.
+    pub fn invalidate_segments(&mut self, seg_ids: &[u64]) {
+        self.slots.retain(|s| !seg_ids.contains(&s.seg_id));
     }
 
     pub fn capacity(&self) -> usize {
@@ -97,22 +128,25 @@ impl BlockCache {
         Ok(&self.slots.last().unwrap().block)
     }
 
-    /// Drop the least-recently-used slot, freeing its block buffer.
+    /// Drop the least-recently-used slot, freeing its block buffer. The pinned
+    /// block (the one a cursor is parked on) is held out of the victim choice.
     fn evict_lru(&mut self) {
-        if self.slots.is_empty() {
-            return;
-        }
-        let mut victim = 0usize;
-        let mut oldest = self.slots[0].tick;
-        for (i, s) in self.slots.iter().enumerate().skip(1) {
+        let mut victim: Option<usize> = None;
+        let mut oldest = u64::MAX;
+        for (i, s) in self.slots.iter().enumerate() {
+            if self.pinned == Some((s.seg_id, s.off)) {
+                continue;
+            }
             if s.tick < oldest {
                 oldest = s.tick;
-                victim = i;
+                victim = Some(i);
             }
         }
         // Removing the slot drops its `Box<Block>`, releasing the decoded buffer.
-        self.slots.swap_remove(victim);
-        self.evictions += 1;
+        if let Some(v) = victim {
+            self.slots.swap_remove(v);
+            self.evictions += 1;
+        }
     }
 
     /// Drop every resident block, e.g. when a store closes.

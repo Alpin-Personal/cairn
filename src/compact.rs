@@ -27,9 +27,18 @@ pub struct Compaction {
     pub dropped_records: usize,
 }
 
-/// Merge `inputs` into one new segment with id `new_id`, dropping shadowed
-/// versions and now-dead tombstones.
-pub fn compact(inputs: &[Rc<Segment>], new_id: u64, block_size: usize) -> Result<Compaction> {
+/// Merge `inputs` into one new segment with id `new_id`, keeping only the newest
+/// version of each key. When `is_bottom` is set — the inputs are the whole live
+/// set, so nothing older survives anywhere — a key whose newest version is a
+/// tombstone is dropped entirely, reclaiming its space. When the inputs are only
+/// a partial run, older segments may still hold the key, so a tombstone must be
+/// carried forward to keep shadowing them.
+pub fn compact(
+    inputs: &[Rc<Segment>],
+    new_id: u64,
+    block_size: usize,
+    is_bottom: bool,
+) -> Result<Compaction> {
     let mut sources: Vec<Box<dyn crate::mergeiter::EntrySource>> = Vec::with_capacity(inputs.len());
     for seg in inputs {
         sources.push(Box::new(VecSource::from_segment(seg)?));
@@ -46,7 +55,7 @@ pub fn compact(inputs: &[Rc<Segment>], new_id: u64, block_size: usize) -> Result
             continue;
         }
         last_user = Some(user.to_vec());
-        if entry.value.is_tombstone() {
+        if entry.value.is_tombstone() && is_bottom {
             // Newest version is a delete and nothing older survives the merge, so
             // the tombstone has done its job and can go.
             dropped += 1;
@@ -101,7 +110,7 @@ mod tests {
     fn compaction_keeps_newest_and_drops_tombstone() {
         let s1 = seg(1, &[("a", 1, Some("old")), ("b", 1, Some("bee"))]);
         let s2 = seg(2, &[("a", 5, Some("new")), ("c", 3, None)]);
-        let c = compact(&[s2, s1], 3, 128).unwrap();
+        let c = compact(&[s2, s1], 3, 128, true).unwrap();
         assert_eq!(c.replaced, vec![2, 1]);
         // "a" survives as the newest, "b" survives, "c" (tombstone) is gone.
         assert_eq!(c.output.get(b"a", 9).unwrap(), Some(Value::Put(b"new".to_vec())));

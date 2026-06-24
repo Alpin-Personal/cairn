@@ -115,16 +115,16 @@ fn compaction_preserves_visible_keys() {
     );
     for round in 0..3 {
         for i in 0..8 {
-            s.put(format!("k{round}{i}"), format!("r{round}v{i}")).unwrap();
+            s.put(format!("k{i}"), format!("r{round}v{i}")).unwrap();
         }
         s.flush().unwrap();
     }
     assert!(s.segment_count() <= 1, "the trigger should have compacted");
-    for round in 0..3 {
-        for i in 0..8 {
+    for i in 0..8 {
+        {
             assert_eq!(
-                s.get(format!("k{round}{i}").as_bytes()).unwrap(),
-                Some(format!("r{round}v{i}").into_bytes())
+                s.get(format!("k{i}").as_bytes()).unwrap(),
+                Some(format!("r2v{i}").into_bytes())
             );
         }
     }

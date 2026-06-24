@@ -82,25 +82,24 @@ fn store_compaction_reduces_segments_and_counts() {
     let mut s = Store::open(
         Options::small().with_memtable_budget(1 << 20).with_block_size(64).with_compaction_trigger(4),
     );
+    // Each round rewrites the same key range, so the segments overlap and the
+    // trigger fires on the fourth flush, folding them into one.
     for round in 0..4 {
         for i in 0..6 {
-            s.put(format!("k{round}{i}"), format!("v{round}{i}")).unwrap();
+            s.put(format!("k{i}"), format!("v{round}{i}")).unwrap();
         }
         s.flush().unwrap();
     }
-    // The trigger fired on the fourth flush.
     assert!(s.segment_count() <= 1);
     let stats = s.stats();
     assert!(stats.compactions >= 1);
     assert!(stats.flushes >= 4);
-    // All values survive the merge.
-    for round in 0..4 {
-        for i in 0..6 {
-            assert_eq!(
-                s.get(format!("k{round}{i}").as_bytes()).unwrap(),
-                Some(format!("v{round}{i}").into_bytes())
-            );
-        }
+    // The newest value of each key survives the merge.
+    for i in 0..6 {
+        assert_eq!(
+            s.get(format!("k{i}").as_bytes()).unwrap(),
+            Some(format!("v3{i}").into_bytes())
+        );
     }
 }
 
