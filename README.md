@@ -1,5 +1,8 @@
 # cairn
 
+> **Note:** This is a security-testing project and may contain deliberate
+> memory-safety bugs. Do not use it in production.
+
 `cairn` is a small embedded key/value store for Rust, plus a rolling
 time-window aggregator that rides on the same append stream. It is a single
 crate with **no external dependencies** — the CRC, the hash, the skip list, the
